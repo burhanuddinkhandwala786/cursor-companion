@@ -184,15 +184,33 @@ let win32Buf = "";
 function startWin32Worker() {
   if (process.platform !== "win32" || win32Worker) return;
   try {
-    const encoded = Buffer.from(PS_WIN32_WORKER, "utf16le").toString("base64");
+    const workerScriptPath = path.join(app.getPath("userData"), "cc-win32-worker.ps1");
+    fs.mkdirSync(path.dirname(workerScriptPath), { recursive: true });
+    fs.writeFileSync(workerScriptPath, PS_WIN32_WORKER, "utf8");
+
     const child = spawn(
       "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
-      { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] }
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-WindowStyle",
+        "Hidden",
+        "-File",
+        workerScriptPath,
+      ],
+      { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }
     );
     win32Worker = child;
     win32Ready = false;
     win32Buf = "";
+
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (errChunk) => {
+      const msg = errChunk.trim();
+      if (msg) console.error("[win32-worker]", msg);
+    });
 
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
@@ -225,7 +243,8 @@ function startWin32Worker() {
         item.resolve(false);
       }
     });
-  } catch (_) {
+  } catch (err) {
+    console.error("[win32-worker] start failed:", err.message);
     win32Worker = null;
     win32Ready = false;
   }
@@ -706,7 +725,7 @@ function beginRequest() {
         2400
       );
     }
-  }, 21000);
+  }, 28000);
   return reqId;
 }
 
@@ -979,7 +998,7 @@ function parseModelJsonResponse(rawText) {
 function buildByokInstruction(actionMode) {
   const custom = getActiveCustomPrompt();
   if (actionMode === "solve" && custom) {
-    return custom;
+    return 'Verify accurately before answering. Check negations (NOT/EXCEPT), units, and compound options (both A&B, all of the above). Ignore pre-selected radios. If cut off, cursor_pill="Unclear crop — retry". Return ONLY raw JSON: {"verification":"brief check","detected_type":"MCQ","cursor_pill":"B. Exact option","copy_value":"","expanded_note":"1 short sentence"}';
   }
   if (actionMode === "rewrite") {
     return 'Rewrite cleanly and politely while keeping exact meaning. Return ONLY raw JSON: {"verification":"tone checked","detected_type":"REWRITE","cursor_pill":"1-line preview","copy_value":"full rewrite","expanded_note":"tone note"}';
@@ -1009,7 +1028,7 @@ async function querySingleGeminiModel(key, model, sysInstruction, promptText, im
 
   const generationConfig = {
     responseMimeType: "application/json",
-    maxOutputTokens: 900,
+    maxOutputTokens: 400,
   };
 
   if (!model.includes("lite")) {
@@ -1083,7 +1102,7 @@ async function querySingleOpenAiCompat(key, endpoint, model, providerTag, sysIns
     model,
     messages,
     temperature: 0.0,
-    max_tokens: 900,
+    max_tokens: 400,
   };
 
   if (providerTag === "groq" && model.includes("gpt-oss")) {
@@ -1242,9 +1261,9 @@ async function executeDirectByok(keysRaw, promptText, imgB64, actionMode) {
   };
 }
 
-async function postJsonWithJitterRetry(endpoint, payload, retries = 0) {
+async function postJsonWithJitterRetry(endpoint, payload, retries = 1) {
   const url = new URL(endpoint, BACKEND_URL);
-  const reqTimeout = payload.image_base64 ? 18000 : 15000;
+  const reqTimeout = payload.image_base64 ? 24000 : 20000;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
@@ -1257,7 +1276,7 @@ async function postJsonWithJitterRetry(endpoint, payload, retries = 0) {
 
       if (res.status >= 500 && attempt < retries) {
         await new Promise((resolve) =>
-          setTimeout(resolve, 200 + Math.floor(Math.random() * 250))
+          setTimeout(resolve, 600 + Math.floor(Math.random() * 400))
         );
         continue;
       }
@@ -1270,7 +1289,7 @@ async function postJsonWithJitterRetry(endpoint, payload, retries = 0) {
     } catch (error) {
       if (attempt >= retries) throw error;
       await new Promise((resolve) =>
-        setTimeout(resolve, 200 + Math.floor(Math.random() * 250))
+        setTimeout(resolve, 600 + Math.floor(Math.random() * 400))
       );
     }
   }
@@ -1901,7 +1920,7 @@ async function captureAroundCursorBuffer(boxW = 960, boxH = 680, fullScreen = fa
     Math.min(Math.round(relY * sf - cropH * vBias), sz.height - cropH)
   );
 
-  return image.crop({ x: left, y: top, width: cropW, height: cropH }).toJPEG(78);
+  return image.crop({ x: left, y: top, width: cropW, height: cropH }).toJPEG(70);
 }
 
 async function captureBetweenPointsBuffer(p1, p2) {
